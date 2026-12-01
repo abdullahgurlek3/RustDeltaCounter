@@ -67,14 +67,21 @@ docker run --rm --network rustdeltacounter_default \
 
 ## Binary TCP Protocol (`:7001`)
 
-| Opcode | Request | Response | Notes |
-| :--- | :--- | :--- | :--- |
-| `0x01` | `0x01` (1 byte) | — | Increment default key `0` by `1` |
-| `0x02` | `0x02` + `u64` LE (9 bytes) | — | Increment default key `0` by `n` |
-| `0x00` | `0x00` (1 byte) | `u64` LE (8 bytes) | Read total for key `0` |
-| `0x11` | `0x11` + `key: u64` LE (9 bytes) | — | Increment `key` by `1` |
-| `0x12` | `0x12` + `key: u64` LE + `n: u64` LE (17 bytes) | — | Increment `key` by `n` |
-| `0x10` | `0x10` + `key: u64` LE (9 bytes) | `u64` LE (8 bytes) | Read total for `key` |
+| Opcode | Byte Mapping (Request) | Size | Response | Action |
+| :--- | :--- | :--- | :--- | :--- |
+| `0x01` | `[0]=0x01` | 1 B | — | Increment default key `0` by `1` |
+| `0x02` | `[0]=0x02`, `[1..9]=amount (u64 LE)` | 9 B | — | Increment default key `0` by `amount` |
+| `0x00` | `[0]=0x00` | 1 B | `[0..8]=total (u64 LE)` | Read total for key `0` |
+| `0x11` | `[0]=0x11`, `[1..9]=key (u64 LE)` | 9 B | — | Increment `key` by `1` |
+| `0x12` | `[0]=0x12`, `[1..9]=key (u64 LE)`, `[9..17]=amount (u64 LE)` | 17 B | — | Increment `key` by `amount` |
+| `0x10` | `[0]=0x10`, `[1..9]=key (u64 LE)` | 9 B | `[0..8]=total (u64 LE)` | Read total for `key` |
+
+### UDP Gossip Byte Mapping (`:7000`)
+
+| Tag | Byte Mapping | Payload |
+| :--- | :--- | :--- |
+| `0x01` | `[0]=0x01`, `[1..]=postcard(KeyDelta)` | Changed `(KeyId, Vec<(NodeId, u64)>)` entries |
+| `0x02` | `[0]=0x02`, `[1..]=postcard(Vec<SocketAddr>)` | Known peer addresses for discovery |
 
 ```bash
 java examples/Client.java 127.0.0.1 7001
