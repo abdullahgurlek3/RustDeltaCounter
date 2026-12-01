@@ -2,6 +2,9 @@
 
 High-performance, low-network distributed **G-Counter** (grow-only counter) written in Rust. Combines a **Delta-State CRDT**, lock-free `AtomicU64` local batching, compact binary UDP gossip, dynamic peer discovery, and a zero-allocation binary TCP socket for Java, Python, Go, or any other client.
 
+> [!WARNING]
+> **Experimental / No Warranty:** This project is not thoroughly battle-tested for production use. State is currently held in memory (no disk persistence), so crashes or full cluster restarts can lose un-synced increments. Provided **"as is"**—the authors take no responsibility for any data loss.
+
 ---
 
 ## Architecture & How It Works
