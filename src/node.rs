@@ -1,8 +1,9 @@
-use crate::codec::{decode_delta, decode_peers, encode_delta, encode_peers};
+use crate::codec::{decode_key_delta, decode_peers, encode_key_delta, encode_peers};
 use crate::dlog;
 use crate::driver::TransportDriver;
-use crate::gcounter::{GCounter, NodeId};
-use crate::local::LocalCounter;
+use crate::gcounter::NodeId;
+use crate::local::LocalMultiCounter;
+use crate::multikey::MultiKeyCounter;
 use crate::snapshot::{load_snapshot, save_snapshot};
 use rand::seq::SliceRandom;
 use std::collections::HashSet;
@@ -13,8 +14,8 @@ use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
 
 pub struct CounterNode<D: TransportDriver> {
-    local: LocalCounter,
-    crdt: Mutex<GCounter>,
+    local: LocalMultiCounter,
+    crdt: Mutex<MultiKeyCounter>,
     driver: Arc<D>,
     peers: RwLock<HashSet<SocketAddr>>,
     notify: Notify,
@@ -29,16 +30,16 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
         id: NodeId, driver: D, peers: Vec<SocketAddr>, tick: Duration, snapshot: Option<PathBuf>,
     ) -> Arc<Self> {
         dlog!("[node {id}] starting (tick={tick:?}, peers={peers:?}, snapshot={snapshot:?})");
-        let mut g = GCounter::new(id);
+        let mut mk = MultiKeyCounter::new(id);
         if let Some(ref p) = snapshot {
             if let Some(s) = load_snapshot(p) {
-                g.merge(&s);
-                dlog!("[node {id}] loaded snapshot total={}", g.value());
+                mk.merge(&s);
+                dlog!("[node {id}] loaded snapshot total={}", mk.total_value());
             }
         }
         let node = Arc::new(Self {
-            local: LocalCounter::new(),
-            crdt: Mutex::new(g),
+            local: LocalMultiCounter::new(),
+            crdt: Mutex::new(mk),
             driver: Arc::new(driver),
             peers: RwLock::new(peers.into_iter().collect()),
             notify: Notify::new(),
@@ -49,9 +50,11 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
         node
     }
 
-    pub fn increment(&self, n: u64) { self.local.add(n); self.notify.notify_one(); }
+    pub fn increment(&self, n: u64) { self.increment_key(0, n); }
+    pub fn increment_key(&self, key: u64, n: u64) { self.local.add(key, n); self.notify.notify_one(); }
     pub fn driver(&self) -> &D { &self.driver }
-    pub async fn value(&self) -> u64 { self.crdt.lock().await.value() + self.local.peek() }
+    pub async fn value(&self) -> u64 { self.value_of(0).await }
+    pub async fn value_of(&self, key: u64) -> u64 { self.crdt.lock().await.value(key) + self.local.peek(key) }
 
     async fn add_peer(&self, addr: SocketAddr) -> bool {
         if self.driver.self_addr() == Some(addr) { return false; }
@@ -78,7 +81,7 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
         self.gossip_peers().await;
         let mut anti_entropy = tokio::time::interval(Duration::from_secs(1));
         anti_entropy.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last_saved = self.crdt.lock().await.value();
+        let mut last_saved = self.crdt.lock().await.total_value();
         loop {
             let full = tokio::select! {
                 _ = self.notify.notified() => { tokio::time::sleep(tick).await; false }
@@ -87,12 +90,13 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
             let pending = self.local.drain();
             let (delta, snap) = {
                 let mut g = self.crdt.lock().await;
-                g.increment(pending);
-                let d = g.take_delta().or_else(|| (full && g.value() > 0).then(|| g.full_state()));
-                let s = (full && snapshot.is_some() && g.value() > last_saved).then(|| (g.value(), g.full_state()));
+                for (k, v) in pending { g.increment(k, v); }
+                let total = g.total_value();
+                let d = g.take_delta().or_else(|| (full && total > 0).then(|| g.full_state()));
+                let s = (full && snapshot.is_some() && total > last_saved).then(|| (total, g.full_state()));
                 (d, s)
             };
-            if let Some(Ok(enc)) = delta.map(|d| encode_delta(&d)) {
+            if let Some(Ok(enc)) = delta.map(|d| encode_key_delta(&d)) {
                 let mut pkt = Vec::with_capacity(1 + enc.len());
                 pkt.push(0x01);
                 pkt.extend_from_slice(&enc);
@@ -101,10 +105,7 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
                 for p in targets { let _ = self.driver.send(p, &pkt).await; }
             }
             if let (Some(ref path), Some((val, state))) = (&snapshot, snap) {
-                if save_snapshot(path, &state).is_ok() {
-                    last_saved = val;
-                    dlog!("[node {id}] saved snapshot total={val}");
-                }
+                if save_snapshot(path, &state).is_ok() { last_saved = val; dlog!("[node {id}] saved snapshot total={val}"); }
             }
             if full { self.gossip_peers().await; }
         }
@@ -114,9 +115,9 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
         while let Ok((src, bytes)) = self.driver.recv().await {
             if self.add_peer(src).await { dlog!("[node {id}] discovered peer {src}"); }
             match bytes.split_first() {
-                Some((&0x01, rest)) => if let Ok(d) = decode_delta(rest) {
+                Some((&0x01, rest)) => if let Ok(d) = decode_key_delta(rest) {
                     let mut g = self.crdt.lock().await;
-                    if g.merge(&d) { dlog!("[node {id}] merged {}B, total={}", bytes.len(), g.value()); }
+                    if g.merge(&d) { dlog!("[node {id}] merged {}B, total={}", bytes.len(), g.total_value()); }
                 }
                 Some((&0x02, rest)) => if let Ok(list) = decode_peers(rest) {
                     for p in list { if self.add_peer(p).await { dlog!("[node {id}] learned peer {p}"); } }

@@ -1,13 +1,11 @@
 use crate::gcounter::Delta;
+use crate::multikey::KeyDelta;
 use std::net::SocketAddr;
 
-pub fn encode_delta(delta: &Delta) -> postcard::Result<Vec<u8>> {
-    postcard::to_allocvec(delta)
-}
-
-pub fn decode_delta(bytes: &[u8]) -> postcard::Result<Delta> {
-    postcard::from_bytes(bytes)
-}
+pub fn encode_delta(delta: &Delta) -> postcard::Result<Vec<u8>> { postcard::to_allocvec(delta) }
+pub fn decode_delta(bytes: &[u8]) -> postcard::Result<Delta> { postcard::from_bytes(bytes) }
+pub fn encode_key_delta(d: &KeyDelta) -> postcard::Result<Vec<u8>> { postcard::to_allocvec(d) }
+pub fn decode_key_delta(bytes: &[u8]) -> postcard::Result<KeyDelta> { postcard::from_bytes(bytes) }
 
 pub fn encode_peers(peers: &[SocketAddr]) -> postcard::Result<Vec<u8>> {
     postcard::to_allocvec(peers)

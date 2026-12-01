@@ -25,6 +25,14 @@ impl MultiKeyCounter {
         self.map.get(&key).map_or(0, GCounter::value)
     }
 
+    pub fn total_value(&self) -> u64 {
+        self.map.values().map(GCounter::value).sum()
+    }
+
+    pub fn full_state(&self) -> KeyDelta {
+        self.map.iter().map(|(&k, c)| (k, c.full_state())).collect()
+    }
+
     pub fn merge(&mut self, deltas: &KeyDelta) -> bool {
         let mut changed = false;
         for (key, d) in deltas {

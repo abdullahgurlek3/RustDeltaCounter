@@ -69,9 +69,12 @@ docker run --rm --network rustdeltacounter_default \
 
 | Opcode | Request | Response | Notes |
 | :--- | :--- | :--- | :--- |
-| `0x01` | `0x01` (1 byte) | — | Increment by `1` |
-| `0x02` | `0x02` + `u64` LE (9 bytes) | — | Increment by `n` |
-| `0x00` | `0x00` (1 byte) | `u64` LE (8 bytes) | Read current cluster total |
+| `0x01` | `0x01` (1 byte) | — | Increment default key `0` by `1` |
+| `0x02` | `0x02` + `u64` LE (9 bytes) | — | Increment default key `0` by `n` |
+| `0x00` | `0x00` (1 byte) | `u64` LE (8 bytes) | Read total for key `0` |
+| `0x11` | `0x11` + `key: u64` LE (9 bytes) | — | Increment `key` by `1` |
+| `0x12` | `0x12` + `key: u64` LE + `n: u64` LE (17 bytes) | — | Increment `key` by `n` |
+| `0x10` | `0x10` + `key: u64` LE (9 bytes) | `u64` LE (8 bytes) | Read total for `key` |
 
 ```bash
 java examples/Client.java 127.0.0.1 7001
