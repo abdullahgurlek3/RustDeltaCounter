@@ -76,6 +76,9 @@ docker run --rm --network rustdeltacounter_default \
 ```bash
 java examples/Client.java 127.0.0.1 7001
 python3 examples/client.py 127.0.0.1 7004
+go run examples/client.go 127.0.0.1:7001
+node examples/client.mjs 127.0.0.1 7002
+cargo run --example client -- 127.0.0.1:7003
 ```
 
 ---
