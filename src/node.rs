@@ -3,9 +3,11 @@ use crate::dlog;
 use crate::driver::TransportDriver;
 use crate::gcounter::{GCounter, NodeId};
 use crate::local::LocalCounter;
+use crate::snapshot::{load_snapshot, save_snapshot};
 use rand::seq::SliceRandom;
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -20,16 +22,29 @@ pub struct CounterNode<D: TransportDriver> {
 
 impl<D: TransportDriver + 'static> CounterNode<D> {
     pub fn start(id: NodeId, driver: D, peers: Vec<SocketAddr>, tick: Duration) -> Arc<Self> {
-        dlog!("[node {id}] starting (tick={tick:?}, peers={peers:?})");
+        Self::start_with_snapshot(id, driver, peers, tick, None)
+    }
+
+    pub fn start_with_snapshot(
+        id: NodeId, driver: D, peers: Vec<SocketAddr>, tick: Duration, snapshot: Option<PathBuf>,
+    ) -> Arc<Self> {
+        dlog!("[node {id}] starting (tick={tick:?}, peers={peers:?}, snapshot={snapshot:?})");
+        let mut g = GCounter::new(id);
+        if let Some(ref p) = snapshot {
+            if let Some(s) = load_snapshot(p) {
+                g.merge(&s);
+                dlog!("[node {id}] loaded snapshot total={}", g.value());
+            }
+        }
         let node = Arc::new(Self {
             local: LocalCounter::new(),
-            crdt: Mutex::new(GCounter::new(id)),
+            crdt: Mutex::new(g),
             driver: Arc::new(driver),
             peers: RwLock::new(peers.into_iter().collect()),
             notify: Notify::new(),
         });
         let (n_sync, n_recv) = (Arc::clone(&node), Arc::clone(&node));
-        tokio::spawn(async move { n_sync.sync_loop(id, tick).await });
+        tokio::spawn(async move { n_sync.sync_loop(id, tick, snapshot).await });
         tokio::spawn(async move { n_recv.recv_loop(id).await });
         node
     }
@@ -59,20 +74,23 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
         }
     }
 
-    async fn sync_loop(&self, id: NodeId, tick: Duration) {
+    async fn sync_loop(&self, id: NodeId, tick: Duration, snapshot: Option<PathBuf>) {
         self.gossip_peers().await;
         let mut anti_entropy = tokio::time::interval(Duration::from_secs(1));
         anti_entropy.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_saved = self.crdt.lock().await.value();
         loop {
             let full = tokio::select! {
                 _ = self.notify.notified() => { tokio::time::sleep(tick).await; false }
                 _ = anti_entropy.tick() => true,
             };
             let pending = self.local.drain();
-            let delta = {
+            let (delta, snap) = {
                 let mut g = self.crdt.lock().await;
                 g.increment(pending);
-                g.take_delta().or_else(|| (full && g.value() > 0).then(|| g.full_state()))
+                let d = g.take_delta().or_else(|| (full && g.value() > 0).then(|| g.full_state()));
+                let s = (full && snapshot.is_some() && g.value() > last_saved).then(|| (g.value(), g.full_state()));
+                (d, s)
             };
             if let Some(Ok(enc)) = delta.map(|d| encode_delta(&d)) {
                 let mut pkt = Vec::with_capacity(1 + enc.len());
@@ -81,6 +99,12 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
                 let targets = self.random_peers(2).await;
                 dlog!("[node {id}] gossip {}B -> {targets:?}", pkt.len());
                 for p in targets { let _ = self.driver.send(p, &pkt).await; }
+            }
+            if let (Some(ref path), Some((val, state))) = (&snapshot, snap) {
+                if save_snapshot(path, &state).is_ok() {
+                    last_saved = val;
+                    dlog!("[node {id}] saved snapshot total={val}");
+                }
             }
             if full { self.gossip_peers().await; }
         }

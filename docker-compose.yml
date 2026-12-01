@@ -4,7 +4,9 @@ services:
     environment:
       NODE_ID: "1"
       PEERS: "node2:7000,node3:7000"
+      SNAPSHOT_PATH: "/data/counter.snap"
       DEBUG: "1"
+    volumes: ["node1_data:/data"]
     ports: ["7001:7001"]
 
   node2:
@@ -12,7 +14,9 @@ services:
     environment:
       NODE_ID: "2"
       PEERS: "node1:7000,node3:7000"
+      SNAPSHOT_PATH: "/data/counter.snap"
       DEBUG: "1"
+    volumes: ["node2_data:/data"]
     ports: ["7002:7001"]
 
   node3:
@@ -20,5 +24,12 @@ services:
     environment:
       NODE_ID: "3"
       PEERS: "node1:7000,node2:7000"
+      SNAPSHOT_PATH: "/data/counter.snap"
       DEBUG: "1"
+    volumes: ["node3_data:/data"]
     ports: ["7003:7001"]
+
+volumes:
+  node1_data:
+  node2_data:
+  node3_data:

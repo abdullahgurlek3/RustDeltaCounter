@@ -18,4 +18,5 @@ pub mod gcounter;
 pub mod local;
 pub mod node;
 pub mod server;
+pub mod snapshot;
 pub mod udp_driver;

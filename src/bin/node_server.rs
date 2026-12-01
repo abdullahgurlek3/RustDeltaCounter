@@ -25,6 +25,7 @@ async fn main() -> std::io::Result<()> {
     }
 
     let drv = UdpDriver::bind(udp_addr).await?;
-    let node = CounterNode::start(id, drv, peers, Duration::from_millis(tick_ms));
+    let snap = env::var("SNAPSHOT_PATH").ok().filter(|s| !s.is_empty()).map(std::path::PathBuf::from);
+    let node = CounterNode::start_with_snapshot(id, drv, peers, Duration::from_millis(tick_ms), snap);
     serve_tcp(tcp_addr, node).await
 }
