@@ -25,6 +25,16 @@ High-performance, low-network distributed **G-Counter** (grow-only counter) writ
 | **Raft** (`openraft`, `raft-rs`) | **Strong (Linearizable)** | TCP/gRPC (quorum RTT) | Milliseconds (1+ RTT) | Custom | Strict global ordering, distributed locks, financial balances |
 | **Redis `INCR`** | Strong (Single Primary) | TCP (1 RTT per op) | ~0.1–1 ms (network RTT) | Redis clients | Centralized in-memory counters when single-region RTT is acceptable |
 
+### Benchmark Results (1,000,000 ops, `--release`)
+
+Reproduce with `cargo run --release --example bench_rivals`:
+
+| Library | Single-Thread (1M ops) | 4-Thread Concurrent (1M ops) |
+| :--- | :--- | :--- |
+| **RustDeltaCounter** (`LocalCounter` lock-free) | **1.80 ms (1.80 ns/op)** | **7.64 ms (7.64 ns/op)** |
+| **rust-crdt** (`crdts` + `Arc<Mutex>`) | 2.30 ms (2.30 ns/op) | 18.18 ms (18.18 ns/op) |
+| **crdt-kit** (`GCounter` + `Arc<Mutex>`) | 2.28 ms (2.28 ns/op) | 19.22 ms (19.22 ns/op) |
+
 ---
 
 ## Quick Start
