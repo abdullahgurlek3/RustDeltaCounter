@@ -1,6 +1,31 @@
 # RustDeltaCounter
 
-High-performance, low-network distributed **G-Counter** using **Delta-State CRDTs**, lock-free local atomics, binary `postcard` UDP gossip, and a zero-allocation binary TCP socket for Java/Python clients.
+High-performance, low-network distributed **G-Counter** (grow-only counter) written in Rust. Combines a **Delta-State CRDT**, lock-free `AtomicU64` local batching, compact binary UDP gossip, dynamic peer discovery, and a zero-allocation binary TCP socket for Java, Python, Go, or any other client.
+
+---
+
+## Architecture & How It Works
+
+1. **Hot Write Path (`LocalCounter`)**: Incoming increments hit a lock-free `AtomicU64` (`Ordering::Relaxed`) with zero heap allocations and zero network calls.
+2. **Event-Driven Batching (`CounterNode`)**: `increment()` wakes the sync loop via `tokio::sync::Notify`, which sleeps for `TICK_MS` (default `50 ms`) to batch all concurrent writes into a single `Delta`.
+3. **Delta-State CRDT (`GCounter`)**: Tracks `{NodeId -> u64}` plus a dirty set. Only modified entries are encoded with `postcard` (varint binary) and sent over UDP (`0x01`) to 2 random peers. Merging uses `max(local, incoming)`, which is associative, commutative, and idempotent—so dropped, duplicated, or out-of-order UDP packets are safe.
+4. **Anti-Entropy & Restart Recovery**: Every `1 s`, nodes gossip `full_state()` (with `MissedTickBehavior::Skip`) so restarted or newly joined nodes automatically recover the cluster count.
+5. **Dynamic Peer Discovery (`0x02`)**: Nodes accept new peers at runtime via incoming packet source addresses and periodic `0x02` peer-list gossip—no central seed or cluster restart required.
+6. **Zero-Allocation Binary TCP Server**: Local/remote apps connect over persistent TCP (`:7001`) using a 9-byte stack buffer (`[u8; 9]`)—no JSON, no text parsing, no per-request allocations.
+
+---
+
+## Comparison with Other Libraries & Systems
+
+| Project / Approach | Consistency | Network Transport | Write Latency | App Socket (Java/Python) | Best For |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **RustDeltaCounter** | Eventual (Delta-CRDT) | Built-in UDP gossip + dynamic peers | **Nanoseconds** (local atomic) | **Built-in 1B/9B binary TCP** | Ready-to-run distributed counter across polyglot apps |
+| **[rust-crdt](https://github.com/rust-crdt/rust-crdt)** / **[crdt-kit](https://github.com/crdt-kit/crdt-kit)** / **[crdt-trait](https://github.com/bryanmehall/crdt-trait)** | Eventual (CRDT) | None (in-memory only) | Nanoseconds | None (Rust library only) | Embedding CRDT data structures inside your own Rust network layer |
+| **[gwyh](https://github.com/brndnmtthws/gwyh)** / **[gossipod](https://github.com/omid/gossipod)** | Eventual (Gossip/SWIM) | UDP / SWIM membership | N/A (transport only) | None | Custom cluster membership & generic byte dissemination |
+| **Raft** (`openraft`, `raft-rs`) | **Strong (Linearizable)** | TCP/gRPC (quorum RTT) | Milliseconds (1+ RTT) | Custom | Strict global ordering, distributed locks, financial balances |
+| **Redis `INCR`** | Strong (Single Primary) | TCP (1 RTT per op) | ~0.1–1 ms (network RTT) | Redis clients | Centralized in-memory counters when single-region RTT is acceptable |
+
+---
 
 ## Quick Start
 
@@ -8,22 +33,47 @@ High-performance, low-network distributed **G-Counter** using **Delta-State CRDT
 # Run unit + 3-node convergence tests
 cargo test
 
-# Run 300k-op benchmark
+# Run 300k-op benchmark (reports write time, convergence time, and total UDP bytes)
 cargo run --bin load_driver
 
-# Run 3-node Docker cluster with debug logs
-docker compose up --build
+# Run 3-node decentralized Docker cluster (DEBUG=1 enabled)
+docker compose up --build -d
 ```
 
-## Binary TCP Protocol (`127.0.0.1:7001`)
+## Join a New Node Dynamically
 
-| Opcode | Request | Response |
-| :--- | :--- | :--- |
-| `0x01` | 1 byte (`+1`) | — |
-| `0x02` | `0x02` + `u64` LE (9 bytes, `+n`) | — |
-| `0x00` | 1 byte (`VAL`) | `u64` LE (8 bytes) |
+Any new node can join the running cluster by pointing `PEERS` at one or more live nodes:
+
+```bash
+docker run --rm --network rustdeltacounter_default \
+  -e NODE_ID=4 -e PEERS="node2:7000,node3:7000" -e DEBUG=1 \
+  -p 7004:7001 rustdeltacounter-node1
+```
+
+---
+
+## Binary TCP Protocol (`:7001`)
+
+| Opcode | Request | Response | Notes |
+| :--- | :--- | :--- | :--- |
+| `0x01` | `0x01` (1 byte) | — | Increment by `1` |
+| `0x02` | `0x02` + `u64` LE (9 bytes) | — | Increment by `n` |
+| `0x00` | `0x00` (1 byte) | `u64` LE (8 bytes) | Read current cluster total |
 
 ```bash
 java examples/Client.java 127.0.0.1 7001
-python3 examples/client.py 127.0.0.1 7002
+python3 examples/client.py 127.0.0.1 7004
 ```
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `NODE_ID` | `1` | Unique `u64` identifier for this node in the `GCounter` |
+| `UDP_ADDR` | `0.0.0.0:7000` | UDP bind address for cluster gossip |
+| `TCP_ADDR` | `0.0.0.0:7001` | Binary TCP bind address for app clients |
+| `PEERS` | `""` | Comma-separated peer `host:port` list (retried at boot for Docker DNS) |
+| `TICK_MS` | `50` | Write batching debounce window in milliseconds |
+| `DEBUG` | unset | Set to `1` or `true` to enable `[node]` and `[tcp]` logs |
