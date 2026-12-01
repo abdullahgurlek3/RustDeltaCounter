@@ -1,18 +1,20 @@
-use crate::codec::{decode_delta, encode_delta};
+use crate::codec::{decode_delta, decode_peers, encode_delta, encode_peers};
 use crate::dlog;
 use crate::driver::TransportDriver;
 use crate::gcounter::{GCounter, NodeId};
 use crate::local::LocalCounter;
 use rand::seq::SliceRandom;
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 pub struct CounterNode<D: TransportDriver> {
     local: LocalCounter,
     crdt: Mutex<GCounter>,
     driver: Arc<D>,
+    peers: RwLock<HashSet<SocketAddr>>,
     notify: Notify,
 }
 
@@ -23,25 +25,42 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
             local: LocalCounter::new(),
             crdt: Mutex::new(GCounter::new(id)),
             driver: Arc::new(driver),
+            peers: RwLock::new(peers.into_iter().collect()),
             notify: Notify::new(),
         });
-        let n_sync = Arc::clone(&node);
-        tokio::spawn(async move { n_sync.sync_loop(id, peers, tick).await });
-        let n_recv = Arc::clone(&node);
+        let (n_sync, n_recv) = (Arc::clone(&node), Arc::clone(&node));
+        tokio::spawn(async move { n_sync.sync_loop(id, tick).await });
         tokio::spawn(async move { n_recv.recv_loop(id).await });
         node
     }
 
-    pub fn increment(&self, n: u64) {
-        self.local.add(n);
-        self.notify.notify_one();
-    }
-
+    pub fn increment(&self, n: u64) { self.local.add(n); self.notify.notify_one(); }
     pub fn driver(&self) -> &D { &self.driver }
-
     pub async fn value(&self) -> u64 { self.crdt.lock().await.value() + self.local.peek() }
 
-    async fn sync_loop(&self, id: NodeId, peers: Vec<SocketAddr>, tick: Duration) {
+    async fn add_peer(&self, addr: SocketAddr) -> bool {
+        if self.driver.self_addr() == Some(addr) { return false; }
+        self.peers.write().await.insert(addr)
+    }
+
+    async fn random_peers(&self, k: usize) -> Vec<SocketAddr> {
+        let list: Vec<_> = self.peers.read().await.iter().copied().collect();
+        let mut rng = rand::thread_rng();
+        list.choose_multiple(&mut rng, k).copied().collect()
+    }
+
+    async fn gossip_peers(&self) {
+        let list: Vec<_> = self.peers.read().await.iter().copied().collect();
+        if let Ok(enc) = encode_peers(&list) {
+            let mut pkt = Vec::with_capacity(1 + enc.len());
+            pkt.push(0x02);
+            pkt.extend_from_slice(&enc);
+            for p in self.random_peers(2).await { let _ = self.driver.send(p, &pkt).await; }
+        }
+    }
+
+    async fn sync_loop(&self, id: NodeId, tick: Duration) {
+        self.gossip_peers().await;
         let mut anti_entropy = tokio::time::interval(Duration::from_secs(1));
         anti_entropy.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -55,22 +74,30 @@ impl<D: TransportDriver + 'static> CounterNode<D> {
                 g.increment(pending);
                 g.take_delta().or_else(|| (full && g.value() > 0).then(|| g.full_state()))
             };
-            if let Some(Ok(bytes)) = delta.map(|d| encode_delta(&d)) {
-                let targets: Vec<_> = {
-                    let mut rng = rand::thread_rng();
-                    peers.choose_multiple(&mut rng, 2).copied().collect()
-                };
-                dlog!("[node {id}] gossip {}B -> {targets:?}", bytes.len());
-                for p in targets { let _ = self.driver.send(p, &bytes).await; }
+            if let Some(Ok(enc)) = delta.map(|d| encode_delta(&d)) {
+                let mut pkt = Vec::with_capacity(1 + enc.len());
+                pkt.push(0x01);
+                pkt.extend_from_slice(&enc);
+                let targets = self.random_peers(2).await;
+                dlog!("[node {id}] gossip {}B -> {targets:?}", pkt.len());
+                for p in targets { let _ = self.driver.send(p, &pkt).await; }
             }
+            if full { self.gossip_peers().await; }
         }
     }
 
     async fn recv_loop(&self, id: NodeId) {
-        while let Ok(bytes) = self.driver.recv().await {
-            if let Ok(d) = decode_delta(&bytes) {
-                let mut g = self.crdt.lock().await;
-                if g.merge(&d) { dlog!("[node {id}] merged {}B, total={}", bytes.len(), g.value()); }
+        while let Ok((src, bytes)) = self.driver.recv().await {
+            if self.add_peer(src).await { dlog!("[node {id}] discovered peer {src}"); }
+            match bytes.split_first() {
+                Some((&0x01, rest)) => if let Ok(d) = decode_delta(rest) {
+                    let mut g = self.crdt.lock().await;
+                    if g.merge(&d) { dlog!("[node {id}] merged {}B, total={}", bytes.len(), g.value()); }
+                }
+                Some((&0x02, rest)) => if let Ok(list) = decode_peers(rest) {
+                    for p in list { if self.add_peer(p).await { dlog!("[node {id}] learned peer {p}"); } }
+                }
+                _ => {}
             }
         }
     }

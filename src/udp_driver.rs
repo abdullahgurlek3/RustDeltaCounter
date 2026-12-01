@@ -32,9 +32,11 @@ impl TransportDriver for UdpDriver {
         Ok(())
     }
 
-    async fn recv(&self) -> Result<Vec<u8>> {
+    async fn recv(&self) -> Result<(SocketAddr, Vec<u8>)> {
         let mut buf = [0u8; 2048];
-        let (n, _) = self.socket.recv_from(&mut buf).await?;
-        Ok(buf[..n].to_vec())
+        let (n, src) = self.socket.recv_from(&mut buf).await?;
+        Ok((src, buf[..n].to_vec()))
     }
+
+    fn self_addr(&self) -> Option<SocketAddr> { self.socket.local_addr().ok() }
 }
