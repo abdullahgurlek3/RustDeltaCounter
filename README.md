@@ -3,7 +3,7 @@
 High-performance, low-network distributed **G-Counter** (grow-only counter) written in Rust. Combines a **Delta-State CRDT**, lock-free `AtomicU64` local batching, compact binary UDP gossip, dynamic peer discovery, and a zero-allocation binary TCP socket for Java, Python, Go, or any other client.
 
 > [!WARNING]
-> **Experimental / No Warranty:** This project is not thoroughly battle-tested for production use. State is currently held in memory (no disk persistence), so crashes or full cluster restarts can lose un-synced increments. Provided **"as is"**—the authors take no responsibility for any data loss.
+> **Experimental / Use at Your Own Risk:** This project is not thoroughly tested or battle-hardened for production workloads. Because it relies on eventual-consistency UDP gossip and 1 s periodic disk snapshots (`SNAPSHOT_PATH`), crashes, restarts, or network partitions can cause data loss (including recent un-gossiped or un-flushed increments). Provided **"as is"** with no warranty—the authors take **no responsibility** for any data loss or inaccuracies.
 
 ---
 
@@ -89,4 +89,5 @@ python3 examples/client.py 127.0.0.1 7004
 | `TCP_ADDR` | `0.0.0.0:7001` | Binary TCP bind address for app clients |
 | `PEERS` | `""` | Comma-separated peer `host:port` list (retried at boot for Docker DNS) |
 | `TICK_MS` | `50` | Write batching debounce window in milliseconds |
+| `SNAPSHOT_PATH` | unset | Optional path for atomic binary snapshots (e.g. `/data/counter.snap`) |
 | `DEBUG` | unset | Set to `1` or `true` to enable `[node]` and `[tcp]` logs |
