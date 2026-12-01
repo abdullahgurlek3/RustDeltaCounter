@@ -1,0 +1,24 @@
+services:
+  node1:
+    build: .
+    environment:
+      NODE_ID: "1"
+      PEERS: "node2:7000,node3:7000"
+      DEBUG: "1"
+    ports: ["7001:7001"]
+
+  node2:
+    build: .
+    environment:
+      NODE_ID: "2"
+      PEERS: "node1:7000,node3:7000"
+      DEBUG: "1"
+    ports: ["7002:7001"]
+
+  node3:
+    build: .
+    environment:
+      NODE_ID: "3"
+      PEERS: "node1:7000,node2:7000"
+      DEBUG: "1"
+    ports: ["7003:7001"]
